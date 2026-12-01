@@ -9,8 +9,8 @@ repository = "https://github.com/sumofbytes/po"
 
 [dependencies]
 # The UI: Rune. Pin a `dev` rev; `dev` is never rewritten.
-rune = { features = ["native-file-dialog"], git = "https://github.com/anomalyco/rune", rev = "b3aab6ed31d0679b61b4910fa8b73daaf3e10277" }
-rune-kit = { features = ["mermaid"], git = "https://github.com/anomalyco/rune", rev = "b3aab6ed31d0679b61b4910fa8b73daaf3e10277" }
+rune = { features = ["native-file-dialog"], git = "https://github.com/anomalyco/rune", rev = "d4cf8549d68d77c4284bbb34b0301ebc350f2984" }
+rune-kit = { features = ["mermaid"], git = "https://github.com/anomalyco/rune", rev = "d4cf8549d68d77c4284bbb34b0301ebc350f2984" }
 env_logger = "0.11"
 log = "0.4"
 libc = "0.2"
@@ -43,6 +43,17 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 # breaks the DX12 build. Upstream main accepts 0.62 (still version 0.28.0), so build from it.
 # Drop this once a gpu-allocator release supports windows 0.62.
 [patch.crates-io]
+# Rune patches these crates for itself, and Cargo does not inherit a dependency's patches: each
+# takes Rune's own copy at the rev Rune is pinned to (see Rune's README, "Add it").
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "d4cf8549d68d77c4284bbb34b0301ebc350f2984" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "d4cf8549d68d77c4284bbb34b0301ebc350f2984" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "d4cf8549d68d77c4284bbb34b0301ebc350f2984" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "d4cf8549d68d77c4284bbb34b0301ebc350f2984" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "d4cf8549d68d77c4284bbb34b0301ebc350f2984" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "d4cf8549d68d77c4284bbb34b0301ebc350f2984" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "d4cf8549d68d77c4284bbb34b0301ebc350f2984" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "d4cf8549d68d77c4284bbb34b0301ebc350f2984" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "d4cf8549d68d77c4284bbb34b0301ebc350f2984" }
 gpu-allocator = { git = "https://github.com/Traverse-Research/gpu-allocator", rev = "5d8be6b0b68376d12c392a822fcee89ec22e995b" }
 
 [profile.dev]
