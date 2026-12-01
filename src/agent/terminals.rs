@@ -30,8 +30,6 @@ struct Entry {
     display: bool,
     /// When it was made, to drop the oldest displays first.
     made: u64,
-    /// How many frames it drew.
-    drawn: Arc<AtomicU64>,
 }
 
 /// The most display terminals kept: a long thread runs many commands, and the oldest go first.
@@ -68,8 +66,7 @@ pub fn create(launch: &Launch, cwd: &Path, limit: usize) -> Result<String, Strin
     let theme = THEME
         .lock()
         .map_or((Rgb(0xdd, 0xdd, 0xdd), Rgb(0x12, 0x12, 0x12)), |t| *t);
-    let count = Arc::default();
-    let session = Session::spawn_command(launch, cwd, GRID, theme, limit, drew(&count))
+    let session = Session::spawn_command(launch, cwd, GRID, theme, limit, drew())
         .map_err(|e| format!("could not start `{}`: {e}", launch.program))?;
     let made = NEXT.fetch_add(1, Ordering::Relaxed);
     let id = format!("po-term-{made}");
@@ -77,27 +74,19 @@ pub fn create(launch: &Launch, cwd: &Path, limit: usize) -> Result<String, Strin
         session,
         display: false,
         made,
-        drawn: count,
     };
     all.insert(id.clone(), Arc::new(entry));
     Ok(id)
 }
 
 /// What a terminal calls when it drew something: counts it, and wakes the window to draw it.
-fn drew(count: &Arc<AtomicU64>) -> impl Fn() + Send + 'static {
-    let count = count.clone();
+fn drew() -> impl Fn() + Send + 'static {
     move || {
-        count.fetch_add(1, Ordering::AcqRel);
         FRAMES.fetch_add(1, Ordering::AcqRel);
         if let Some(wake) = WAKE.get() {
             wake();
         }
     }
-}
-
-/// How many frames the terminal `id` drew: a new count is something new to show.
-pub fn drawn(id: &str) -> Option<u64> {
-    find(id).map(|e| e.drawn.load(Ordering::Acquire))
 }
 
 /// The display terminal `id`, made the first time the agent names it.
@@ -120,13 +109,11 @@ fn display(id: &str) -> Option<Arc<Entry>> {
     let theme = THEME
         .lock()
         .map_or((Rgb(0xdd, 0xdd, 0xdd), Rgb(0x12, 0x12, 0x12)), |t| *t);
-    let count = Arc::default();
-    let session = Session::display(GRID, theme, drew(&count)).ok()?;
+    let session = Session::display(GRID, theme, drew()).ok()?;
     let entry = Arc::new(Entry {
         session,
         display: true,
         made: NEXT.fetch_add(1, Ordering::Relaxed),
-        drawn: count,
     });
     all.insert(id.to_string(), entry.clone());
     Some(entry)

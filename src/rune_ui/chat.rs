@@ -99,39 +99,6 @@ struct Cells<'a, S> {
     at: At<S>,
 }
 
-/// The state of the edits to the cells of `message`, as one number: a row whose cells were typed
-/// in, or whose caret moved, is a new row, so what it draws is what the field holds. Focus is not
-/// in it: a field loses it on the press of a button beside it, and were the row a new one then, the
-/// release would land on a row that is gone and the press (Run, Stop) would be lost.
-fn edits_of(state: &State, thread: u64, message: usize) -> Option<u64> {
-    use std::hash::{Hash, Hasher};
-    // The line that answers a running command holds nothing (each key goes on to the command),
-    // and its focus is the window's: were it to make a new row, a press elsewhere in the cell
-    // (Stop) that takes the focus from it would land on a row that is gone. A click on the
-    // output that gives it the keyboard back is a poke.
-    let mut cells: Vec<_> = state
-        .cells
-        .iter()
-        .filter(|((t, m, slot), _)| *t == thread && *m == message && *slot < REPLY_SLOTS)
-        .collect();
-    let mut pokes: Vec<_> = state
-        .pokes
-        .iter()
-        .filter(|((t, m, _), _)| *t == thread && *m == message)
-        .collect();
-    if cells.is_empty() && pokes.is_empty() {
-        return None;
-    }
-    cells.sort_by_key(|(key, _)| key.2);
-    pokes.sort();
-    let mut hash = std::collections::hash_map::DefaultHasher::new();
-    pokes.hash(&mut hash);
-    for ((_, _, block), edit) in cells {
-        (block, &edit.text, edit.anchor, edit.focus).hash(&mut hash);
-    }
-    Some(hash.finish())
-}
-
 impl State {
     /// Follows a new snapshot: the app's own writes to the draft take over what was typed.
     ///
@@ -1059,22 +1026,6 @@ fn agent<S: 'static>(k: &Kit, message: usize, blocks: &[Block], cells: &Cells<S>
 /// How many bars the rail holds at most; more and messages share one.
 const MAX_BARS: usize = 24;
 
-/// How many frames the terminals shown in the message drew, or None when it shows none.
-fn terminals_drawn(blocks: &[Block]) -> Option<u64> {
-    blocks
-        .iter()
-        .filter_map(|b| match b {
-            Block::Tool(t) if t.open => t
-                .rerun
-                .as_deref()
-                .or(t.terminal.as_deref())
-                .and_then(crate::agent::terminals::drawn),
-            Block::Shell { run: Some(id), .. } => crate::agent::terminals::drawn(id),
-            _ => None,
-        })
-        .reduce(u64::wrapping_add)
-}
-
 fn transcript<S: 'static>(
     k: &Kit,
     snapshot: &Snapshot,
@@ -1086,9 +1037,10 @@ fn transcript<S: 'static>(
     let count = snapshot.items.len();
     // The rows build at layout, only those in the viewport (and two viewports either side), so a
     // long transcript costs the rows it shows: every row keyed by its place, built from the
-    // snapshot this pass took.
+    // snapshot this pass took. A row keeps its key while what it shows changes (a terminal's
+    // output, a command being edited): the mounted rows build again each pass anyway, and a new
+    // key would be a new row, which fades in.
     let items = snapshot.items.clone();
-    let keyed = items.clone();
     let kit = k.clone();
     let stack = col()
         .key("transcript")
@@ -1097,19 +1049,7 @@ fn transcript<S: 'static>(
         .virtual_rows::<S>(
             count,
             96.0,
-            move |s: &S, i| match keyed.get(i) {
-                // A row showing a terminal is a new row with each frame the terminal draws, and one
-                // with a cell being edited with each edit.
-                Some(Item::Agent { index, blocks }) => {
-                    match (terminals_drawn(blocks), edits_of(read(s), thread, *index)) {
-                        (None, None) => format!("item-{i}").into(),
-                        (drawn, edits) => {
-                            format!("item-{i}-{}-{}", drawn.unwrap_or(0), edits.unwrap_or(0)).into()
-                        }
-                    }
-                }
-                _ => format!("item-{i}").into(),
-            },
+            |_: &S, i| format!("item-{i}").into(),
             move |s: &S, i| {
                 let cells = Cells {
                     thread,
@@ -1802,37 +1742,104 @@ pub fn view<S: 'static>(
 mod tests {
     use super::*;
 
+    /// A terminal's output and a command being edited show in the row they are in, which stays
+    /// the same row: a new one would fade in again with all it holds.
     #[test]
-    fn a_row_with_an_edited_cell_changes_with_each_edit() {
-        let mut state = State::default();
-        assert_eq!(
-            edits_of(&state, 1, 4),
-            None,
-            "nothing edited: the row keeps its key"
-        );
-        state.cells.insert((1, 4, 2), TextEdit::new("ls"));
-        let first = edits_of(&state, 1, 4).expect("an edit");
-        state
-            .cells
-            .get_mut(&(1, 4, 2))
-            .unwrap()
-            .text
-            .push_str(" -la");
-        assert_ne!(edits_of(&state, 1, 4), Some(first), "typed");
-        let typed = edits_of(&state, 1, 4);
-        state.cells.get_mut(&(1, 4, 2)).unwrap().focused = false;
-        assert_eq!(
-            edits_of(&state, 1, 4),
-            typed,
-            "a field that lost the focus is the same row"
-        );
-        // The line that answers a running command is never the row's.
-        state
-            .cells
-            .insert((1, 4, reply_key(1, 4, 0, 0).2), TextEdit::new(""));
-        assert_eq!(edits_of(&state, 1, 4), typed);
-        // Another thread's or message's cells are not this row's.
-        assert_eq!(edits_of(&state, 2, 4), None);
-        assert_eq!(edits_of(&state, 1, 5), None);
+    fn a_row_shows_new_output_and_edits_without_becoming_a_new_row() {
+        use crate::agent::terminals;
+        use rune::{Cx, Env, Runtime};
+
+        struct App {
+            chat: State,
+            snapshot: Snapshot,
+            kit: Kit,
+        }
+        fn at(s: &mut App) -> &mut State {
+            &mut s.chat
+        }
+        fn read(s: &App) -> &State {
+            &s.chat
+        }
+        fn view(s: &App, _: &mut Cx<App>) -> El {
+            col()
+                .w_full()
+                .h_full()
+                .child(transcript::<App>(&s.kit, &s.snapshot, &s.chat, at, read))
+        }
+        fn shown(rt: &Runtime<App>, what: &str) -> bool {
+            rt.elements()
+                .iter()
+                .any(|e| format!("{e:?}").contains(what))
+        }
+        fn rows(rt: &Runtime<App>) -> Vec<String> {
+            rt.elements()
+                .into_iter()
+                .filter_map(|e| {
+                    let (_, row) = e.path.split_once("/transcript/")?;
+                    (!row.contains('/')).then(|| row.to_string())
+                })
+                .collect()
+        }
+        fn redraw(rt: &mut Runtime<App>) {
+            rt.invalidate();
+            rt.frame(1.0 / 60.0);
+        }
+        fn fed(id: &str, text: &str) {
+            terminals::feed(id, text, false);
+            for _ in 0..200 {
+                let drew = terminals::frame(id).is_some_and(|f| {
+                    f.lines
+                        .iter()
+                        .any(|l| l.iter().any(|r| r.text.contains(text.trim())))
+                });
+                if drew {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("the terminal never drew {text:?}");
+        }
+
+        let id = "toolu_test_row";
+        fed(id, "first-line\r\n");
+        let snapshot = Snapshot {
+            thread: (0, 1),
+            items: vec![Item::Agent {
+                index: 0,
+                blocks: vec![Block::Shell {
+                    index: 0,
+                    ord: 0,
+                    command: "mise install".into(),
+                    run: Some(id.into()),
+                    count: None,
+                }]
+                .into(),
+            }],
+            ..Default::default()
+        };
+        let app = App {
+            chat: State::default(),
+            snapshot,
+            kit: Kit::neutral(true),
+        };
+        let mut rt = Runtime::new(app, view, (800.0, 600.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(shown(&rt, "first-line"));
+        assert_eq!(rows(&rt), ["item-0"]);
+
+        fed(id, "second-line\r\n");
+        redraw(&mut rt);
+        assert!(shown(&rt, "second-line"), "the new output shows");
+        assert_eq!(rows(&rt), ["item-0"], "in the same row");
+
+        rt.update(|s, _| {
+            s.chat
+                .cells
+                .insert((1, 0, 1_000_000), TextEdit::new("mise upgrade"));
+        });
+        redraw(&mut rt);
+        assert!(shown(&rt, "mise upgrade"), "the edit shows");
+        assert_eq!(rows(&rt), ["item-0"]);
+        terminals::release(id);
     }
 }
