@@ -32,9 +32,11 @@ jobs:
       - run: cargo test --locked
       - run: cargo clippy --all-targets --locked -- -D warnings
 
-  # Portability gate, same as dex: windows-latest has MSVC preinstalled.
+  # Portability gate, same as dex: the runner has MSVC preinstalled. Pinned to windows-2022: on
+  # windows-latest the newer MSVC STL demands Clang 22, and Zig 0.15.2 (Clang 20) fails to build
+  # simdutf in libghostty-vt-sys with STL1000.
   windows-check:
-    runs-on: windows-latest
+    runs-on: windows-2022
     permissions:
       contents: read
     steps:
@@ -46,7 +48,7 @@ jobs:
           version: 0.15.2
       - uses: Swatinem/rust-cache@v2
         with:
-          key: windows-check
+          key: windows-2022-check
       - run: cargo build --all-targets --locked
 
   # Compile the Apple target with real Metal/Apple tooling so a platform-specific

@@ -59,7 +59,8 @@ jobs:
             target: aarch64-apple-darwin
           - os: macos-15
             target: x86_64-apple-darwin
-          - os: windows-latest
+          # Pinned: windows-latest's newer MSVC STL needs Clang 22; Zig 0.15.2 cannot build simdutf.
+          - os: windows-2022
             target: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.os }}
     steps:
